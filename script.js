@@ -3197,6 +3197,7 @@ function renderApp() {
     case "ruta": renderVistaRuta(); break;
     case "ordenar-clientes": renderVistaOrdenarClientes(); break;
     case "pedido-fabrica": renderVistaPedidoFabrica(); break;
+    case "cargar-precios": renderVistaCargarPrecios(); break;
     case "revisar-stock": renderVistaRevisarStock(); break;
   }
 }
@@ -5630,6 +5631,150 @@ function guardarPedidoFabricaActual(p) {
   setItemSeguro(PEDIDO_FABRICA_KEY, JSON.stringify(todos));
 }
 
+// ── Cargar lista de precios (se pega la lista y se aplica de una vez) ────────
+// Una línea por producto:  Nombre (o código) ; precio mayorista ; precio público
+// Si no hay precio público (o es igual al mayorista), el producto queda sin
+// precio público aparte. Nada se cambia hasta tocar "Aplicar".
+let listaPreciosTexto = "";
+const LISTA_PRECIOS_DICIEMBRE = [
+  "Bisglicinato de Magnesio ; 11500 ; 16100",
+  "Citrato de Magnesio ; 10500 ; 14700",
+  "Multimagnesio ; 10000 ; 14000",
+  "Magnesio ; 8000 ; 11200",
+  "Calcio, Magnesio y Vit D3 ; 8600 ; 12040",
+  "Vitamina C, Zinc y Vit D ; 9900 ; 14000",
+  "Vitamina B12 ; 8900 ; 12500",
+  "Colágeno Hidrolizado ; 9800 ; 13800",
+  "Resveratrol ; 12500 ; 17500",
+  "Nad Complex con Resveratrol y Q10 ; 14000 ; 19600",
+  "Curcuma con pimienta y jengibre ; 14000 ; 19600",
+  "Creatina ; 16000 ; 22500",
+  "Proteína ; 25000",
+  "Chocolate ; 22000",
+  "Almendra ; 22000"
+].join("\n");
+
+function abrirCargarPrecios() { setVista("cargar-precios"); }
+
+function palabrasDeProducto(s) {
+  return normalizarNombreWeb(s).replace(/\bvit\b/g, "vitamina").split(" ")
+    .filter(t => t && !["de", "con", "y", "el", "la", "los", "las", "en"].includes(t));
+}
+
+// Devuelve { prod } o { error: "no" | "ambiguo" }
+function buscarProductoDeLista(clave, productos) {
+  const k = String(clave || "").trim();
+  if (/^\d+$/.test(k)) {
+    const p = productos.filter(x => codigoDeProducto(x) === k);
+    return p.length === 1 ? { prod: p[0] } : { error: p.length ? "ambiguo" : "no" };
+  }
+  const tq = palabrasDeProducto(k);
+  if (!tq.length) return { error: "no" };
+  const exactos = productos.filter(p => palabrasDeProducto(p.nombre).join(" ") === tq.join(" "));
+  if (exactos.length === 1) return { prod: exactos[0] };
+  if (exactos.length > 1) return { error: "ambiguo" };
+  const cand = productos.map(p => {
+    const tp = palabrasDeProducto(p.nombre);
+    const comunes = tp.filter(t => tq.includes(t)).length;
+    const contenido = tp.length > 0 && (tp.every(t => tq.includes(t)) || tq.every(t => tp.includes(t)));
+    // si empatan, gana el que empieza con la misma palabra ("Nad" para "Nad Complex con Resveratrol...")
+    return { p, score: comunes / Math.max(tp.length, tq.length) + (tp[0] === tq[0] ? 0.01 : 0), contenido };
+  }).filter(x => x.contenido).sort((a, b) => b.score - a.score);
+  if (!cand.length) return { error: "no" };
+  if (cand[1] && cand[1].score === cand[0].score) return { error: "ambiguo" };
+  return { prod: cand[0].p };
+}
+
+function interpretarListaPrecios(texto) {
+  const productos = catalogActivo();
+  const usados = {};
+  const filas = [];
+  String(texto || "").split(/\r?\n/).forEach(linea => {
+    const l = linea.trim();
+    if (!l) return;
+    const partes = l.split(/[;\t]/).map(x => x.trim());
+    const may = parseNumber(partes[1]);
+    const pubTxt = partes[2] || "";
+    const pub = pubTxt ? parseNumber(pubTxt) : 0;
+    const fila = { linea: l, clave: partes[0], may };
+    filas.push(fila);
+    if (!partes[0] || !(may > 0) || (pubTxt && !(pub > 0))) { fila.error = "formato"; return; }
+    const r = buscarProductoDeLista(partes[0], productos);
+    if (r.error) { fila.error = r.error; return; }
+    if (usados[r.prod.id]) { fila.error = "repetido"; return; }
+    usados[r.prod.id] = true;
+    fila.prod = r.prod;
+    fila.viejoMay = Number(r.prod.precioVentaSinIVA) || 0;
+    fila.viejoPub = r.prod.precioPublico > 0 ? r.prod.precioPublico : 0;
+    fila.nuevoPub = pub > 0 && pub !== may ? pub : 0;
+    fila.cambia = fila.may !== fila.viejoMay || fila.nuevoPub !== fila.viejoPub;
+  });
+  return filas;
+}
+
+function verCambiosPrecios() {
+  const ta = document.getElementById("listaPreciosTexto");
+  if (ta) listaPreciosTexto = ta.value;
+  const esc = t => String(t || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const filas = interpretarListaPrecios(listaPreciosTexto);
+  const dest = document.getElementById("previewPrecios");
+  if (!dest) return;
+  if (!filas.length) { dest.innerHTML = `<p class="muted">Pegá la lista primero.</p>`; return; }
+  const motivos = {
+    no: "No encontré ese producto en tu lista. No se cambia.",
+    ambiguo: "Hay más de un producto parecido. No se cambia: usá el código.",
+    repetido: "Ese producto ya está en otra línea. No se cambia.",
+    formato: "No entendí la línea (nombre ; mayorista ; público). No se cambia."
+  };
+  const pub = n => n > 0 ? formatCurrency(n) : "sin precio público aparte";
+  const aplicables = filas.filter(f => f.prod && f.cambia).length;
+  dest.innerHTML = filas.map(f => {
+    if (f.error) return `<div style="padding:8px 0; border-bottom:1px solid #e5e7eb; color:#b91c1c;">❌ <strong>${esc(f.linea)}</strong><div style="font-size:12px;">${motivos[f.error]}</div></div>`;
+    if (!f.cambia) return `<div style="padding:8px 0; border-bottom:1px solid #e5e7eb;" class="muted">➖ ${esc(f.prod.nombre)}: ya tiene esos precios.</div>`;
+    return `<div style="padding:8px 0; border-bottom:1px solid #e5e7eb;">
+      <div style="font-weight:600;">${codigoDeProducto(f.prod) ? "#" + codigoDeProducto(f.prod) + " · " : ""}${esc(f.prod.nombre)}</div>
+      <div style="font-size:13px;">Mayorista: ${formatCurrency(f.viejoMay)} → <strong>${formatCurrency(f.may)}</strong></div>
+      <div style="font-size:13px;">Público: ${pub(f.viejoPub)} → <strong>${pub(f.nuevoPub)}</strong></div>
+    </div>`;
+  }).join("") + `<button class="btn-primary btn-full" style="margin-top:12px;" ${aplicables ? "" : "disabled"} onclick="aplicarListaPrecios()">✅ Aplicar ${aplicables} cambio${aplicables === 1 ? "" : "s"}</button>`;
+}
+
+function aplicarListaPrecios() {
+  const ta = document.getElementById("listaPreciosTexto");
+  if (ta) listaPreciosTexto = ta.value;
+  const cambios = interpretarListaPrecios(listaPreciosTexto).filter(f => f.prod && f.cambia);
+  if (!cambios.length) return alert("No hay nada para cambiar.");
+  if (!confirm(`¿Cambiar el precio de ${cambios.length} producto${cambios.length === 1 ? "" : "s"}? Los pedidos ya cargados no se modifican.`)) return;
+  const ahora = Date.now();
+  cambios.forEach(f => {
+    f.prod.precioVentaSinIVA = f.may;
+    if (f.nuevoPub > 0) f.prod.precioPublico = f.nuevoPub; else delete f.prod.precioPublico;
+    f.prod.actualizadoEn = ahora;
+  });
+  guardarStorage();
+  listaPreciosTexto = "";
+  alert(`✅ Listo: cambié el precio de ${cambios.length} producto${cambios.length === 1 ? "" : "s"}. Los pedidos que ya estaban cargados quedaron como estaban.`);
+  abrirStock();
+}
+
+function renderVistaCargarPrecios() {
+  const cont = document.getElementById("vista-contenido");
+  if (!cont) return;
+  const esc = t => String(t || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  cont.innerHTML = `
+    <div class="page-header">
+      <button class="btn-back" onclick="abrirStock()">← Volver</button>
+      <h2 class="page-title2">💲 Cargar lista de precios</h2>
+    </div>
+    <div class="form-card">
+      <p class="muted" style="margin:0 0 8px; font-size:13px;">Una línea por producto: <strong>nombre (o código) ; precio mayorista ; precio público</strong>. Si no ponés precio público, el producto queda sin precio público aparte (usa el mayorista). Los productos que no nombres no se tocan. Los precios son sin IVA.</p>
+      <button class="btn-outline btn-full" style="margin-bottom:8px;" onclick="document.getElementById('listaPreciosTexto').value = LISTA_PRECIOS_DICIEMBRE; verCambiosPrecios();">📋 Poner la lista del 1° de diciembre</button>
+      <textarea id="listaPreciosTexto" rows="10" style="width:100%; font-size:13px;" placeholder="Magnesio ; 8000 ; 11200">${esc(listaPreciosTexto)}</textarea>
+      <button class="btn-outline btn-full" style="margin-top:8px;" onclick="verCambiosPrecios()">👀 Ver los cambios</button>
+    </div>
+    <div class="form-card"><div id="previewPrecios"><p class="muted">Acá vas a ver cómo queda cada producto antes de confirmar.</p></div></div>`;
+}
+
 function abrirPedidoFabrica() {
   const marcas = [...new Set(catalogActivo().map(p => p.categoria))].sort();
   pedidoFabricaMarca = filtroStock !== "Todas" && marcas.includes(filtroStock) ? filtroStock : marcas[0];
@@ -6874,6 +7019,7 @@ function renderVistaStock() {
       `).join("")}
     </div>
     <button class="btn-outline btn-full" style="margin-bottom:12px;" onclick="abrirPedidoFabrica()">🏭 Hacer pedido a fábrica${filtroStock !== "Todas" ? " — " + filtroStock : ""}</button>
+    <button class="btn-outline btn-full" style="margin-bottom:12px;" onclick="abrirCargarPrecios()">💲 Cargar lista de precios</button>
 
     <div class="form-card">
       <h3 class="section-title">Actualizar stock</h3>
