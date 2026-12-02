@@ -4223,6 +4223,19 @@ function ordenarPorFechaDesc(a, b) {
 // Arma el historial de un cliente agrupado por año y mes, plegado como
 // acordeón — así no hay que scrollear kilómetros para llegar a lo viejo,
 // y de paso queda armado para comparar un mismo mes entre años distintos.
+// Recuerda qué años y meses dejaste abiertos en los pedidos de cada cliente,
+// así al volver a dibujar la pantalla (abrir un formulario de pago, actualización
+// automática, etc.) no se te cierran. Si nunca tocaste uno, vale lo de siempre
+// (el más nuevo abierto).
+let historialAbiertos = {};
+function recordarAbiertoHistorial(clave, abierto) {
+  historialAbiertos[(clienteActivoId || "todos") + "|" + clave] = !!abierto;
+}
+function historialEstaAbierto(clave, porDefecto) {
+  const v = historialAbiertos[(clienteActivoId || "todos") + "|" + clave];
+  return v === undefined ? porDefecto : v;
+}
+
 function renderHistorialAgrupado(lista) {
   const ordenada = [...lista].sort(ordenarPorFechaDesc);
   const porAnio = {};
@@ -4239,6 +4252,10 @@ function renderHistorialAgrupado(lista) {
   const recien = pedidoRecienEntregadoId ? lista.find(o => o.id === pedidoRecienEntregadoId) : null;
   const pRecien = recien ? recien.fecha.replace(/,.*/, "").split("/") : null;
   const anioRecien = pRecien ? pRecien[2] : null, mesRecien = pRecien ? parseInt(pRecien[1]) : null;
+  // El pedido que tiene el formulario de pago abierto: su año y su mes siempre quedan abiertos.
+  const conForm = ordenConFormPago ? lista.find(o => o.id === ordenConFormPago) : null;
+  const pForm = conForm ? conForm.fecha.replace(/,.*/, "").split("/") : null;
+  const anioForm = pForm ? pForm[2] : null, mesForm = pForm ? parseInt(pForm[1]) : null;
 
   return anios.map((anio, idxAnio) => {
     const meses = Object.keys(porAnio[anio]).map(Number).sort((a, b) => b - a);
@@ -4246,7 +4263,7 @@ function renderHistorialAgrupado(lista) {
     const cantAnio = meses.reduce((acc, m) => acc + porAnio[anio][m].length, 0);
 
     return `
-    <details ${idxAnio === 0 || anio === anioRecien ? "open" : ""} style="margin-bottom:10px; background:#fff; border-radius:12px; overflow:hidden; border:1px solid #e5e7eb;">
+    <details ${anio === anioForm || historialEstaAbierto("a" + anio, idxAnio === 0 || anio === anioRecien) ? "open" : ""} ontoggle="recordarAbiertoHistorial('a${anio}', this.open)" style="margin-bottom:10px; background:#fff; border-radius:12px; overflow:hidden; border:1px solid #e5e7eb;">
       <summary style="padding:14px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; list-style:none; font-size:16px;">
         <strong>📅 ${anio}</strong>
         <span class="muted" style="font-size:13px;">${cantAnio} pedido${cantAnio > 1 ? "s" : ""} · ${formatCurrency(totalAnio)}</span>
@@ -4256,7 +4273,7 @@ function renderHistorialAgrupado(lista) {
           const pedidosMes = porAnio[anio][mes];
           const totalMes = pedidosMes.reduce((a, o) => a + o.totals.totalSinIVA, 0);
           return `
-          <details ${(idxAnio === 0 && idxMes === 0) || (anio === anioRecien && mes === mesRecien) ? "open" : ""} style="margin-bottom:8px; background:#f8fafc; border-radius:10px; overflow:hidden;">
+          <details ${(anio === anioForm && mes === mesForm) || historialEstaAbierto("m" + anio + "-" + mes, (idxAnio === 0 && idxMes === 0) || (anio === anioRecien && mes === mesRecien)) ? "open" : ""} ontoggle="recordarAbiertoHistorial('m${anio}-${mes}', this.open)" style="margin-bottom:8px; background:#f8fafc; border-radius:10px; overflow:hidden;">
             <summary style="padding:10px 12px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; list-style:none; font-weight:600; font-size:14px;">
               <span>${NOMBRES_MES[mes - 1]}</span>
               <span class="muted" style="font-size:12px; font-weight:400;">${pedidosMes.length} pedido${pedidosMes.length > 1 ? "s" : ""} · ${formatCurrency(totalMes)}</span>
