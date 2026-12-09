@@ -192,6 +192,7 @@ let marcasListaPrecios = new Set();
 let marcaAvisoSeleccionada = null;
 let mensajeAvisoMarca = "";
 let enviadosAvisoMarca = new Set();
+let quienProductoId = "", quienPrecio = "", quienMensaje = "", quienEnviados = new Set();
 
 // ── Almacenamiento ───────────────────────────────────────────────────────────
 // ── Espacio en el dispositivo ───────────────────────────────────────────
@@ -3199,6 +3200,7 @@ function renderApp() {
     case "inactivos":   renderVistaInactivos();   break;
     case "potenciales": renderVistaPotenciales(); break;
     case "aviso-marca": renderVistaAvisoMarca();  break;
+    case "quien-compro": renderVistaQuienCompro(); break;
     case "mapa-rutas": renderVistaMapaRutas(); break;
     case "pedido-web": renderVistaPedidoWeb(); break;
     case "ruta": renderVistaRuta(); break;
@@ -6774,6 +6776,119 @@ function renderVistaAvisoMarca() {
   `;
 }
 
+// ── ¿Quién compró este producto? (para avisarle a los clientes, por ejemplo si
+// un precio estaba mal). Mira todos los pedidos (entregados y pendientes de
+// entrega; los eliminados no) y, si se pone un precio, solo los que lo pagaron. ──
+function abrirQuienCompro() {
+  quienEnviados = new Set();
+  quienMensaje = "";
+  setVista("quien-compro");
+}
+
+function compradoresDeProducto(prodId, precio) {
+  const prod = catalog.find(p => p.id === prodId);
+  if (!prod) return [];
+  const clave = productoVendido({ productId: prod.id, nombre: prod.nombre }).clave;
+  const porCliente = {};
+  orders.forEach(o => {
+    if (o.eliminado || !o.client) return;
+    o.items.forEach(i => {
+      if (productoVendido(i).clave !== clave) return;
+      const sin = Number(i.precioVentaSinIVA) || 0, con = Number(i.precioVentaConIVA) || 0;
+      if (precio > 0 && Math.round(sin) !== Math.round(precio) && Math.round(con) !== Math.round(precio)) return;
+      if (!porCliente[o.client.id]) porCliente[o.client.id] = { id: o.client.id, nombre: o.client.nombre, compras: [] };
+      porCliente[o.client.id].compras.push({ fecha: String(o.fecha).replace(/,.*/, ""), cantidad: i.cantidad, precio: sin, pendiente: !!o.borrador });
+    });
+  });
+  return Object.values(porCliente).sort((a, b) => a.nombre.localeCompare(b.nombre));
+}
+
+function quienMensajePorDefecto(prod) {
+  return `Hola {nombre} 👋\n\nTe escribo porque en tu pedido de *${prod ? prod.nombre : "la caja"}* el precio estaba mal cargado. Ya lo corregí y te explico cómo queda. Cualquier consulta, quedo a disposición.\n\n¡Gracias! 🙌`;
+}
+
+function elegirProductoQuien(id) {
+  quienProductoId = id;
+  quienMensaje = "";
+  quienEnviados = new Set();
+  renderVistaQuienCompro();
+}
+function cambiarPrecioQuien(valor) {
+  quienPrecio = valor;
+  quienEnviados = new Set();
+  renderVistaQuienCompro();
+}
+function actualizarMensajeQuien() {
+  const el = document.getElementById("textareaQuienCompro");
+  if (el) quienMensaje = el.value;
+}
+function enviarQuienCompro(clienteId) {
+  const c = clients.find(x => x.id === clienteId);
+  if (!c) return;
+  actualizarMensajeQuien();
+  const prod = catalog.find(p => p.id === quienProductoId);
+  const msg = (quienMensaje || quienMensajePorDefecto(prod)).replace(/\{nombre\}/g, c.nombre);
+  const tel = c.telefono ? c.telefono.replace(/\D/g, "") : "";
+  if (!tel) return alert(`${c.nombre} no tiene teléfono cargado — tenés que avisarle por otro medio.`);
+  marcarMensajeEnviado(clienteId);
+  window.open(`https://wa.me/54${tel}?text=${encodeURIComponent(msg)}`, "_blank");
+  quienEnviados.add(clienteId);
+  renderVistaQuienCompro();
+}
+
+function renderVistaQuienCompro() {
+  const cont = document.getElementById("vista-contenido");
+  if (!cont) return;
+  const esc = t => String(t || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const prod = catalog.find(p => p.id === quienProductoId && !p.eliminado);
+  const precio = parseNumber(quienPrecio);
+  const lista = prod ? compradoresDeProducto(prod.id, precio) : [];
+  const mensaje = quienMensaje || quienMensajePorDefecto(prod);
+
+  cont.innerHTML = `
+    <div class="page-header">
+      <button class="btn-back" onclick="abrirStock()">← Volver</button>
+      <h2 class="page-title2">👥 ¿Quién compró?</h2>
+    </div>
+    <div class="form-card">
+      <div class="form-group">
+        <label>Producto</label>
+        <select onchange="elegirProductoQuien(this.value)">
+          <option value="">Elegí un producto</option>
+          ${catalogActivo().map(p => `<option value="${p.id}" ${p.id === quienProductoId ? "selected" : ""}>${esc(p.categoria)} · ${esc(p.nombre)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="form-group" style="margin-bottom:0;">
+        <label>Solo los que lo pagaron a este precio (opcional, sin IVA)</label>
+        <input type="text" inputmode="decimal" placeholder="Ej: 25000" value="${esc(quienPrecio)}" onchange="cambiarPrecioQuien(this.value)" />
+      </div>
+    </div>
+    ${prod ? `
+    <div class="form-card">
+      <h3 class="section-title">Clientes (${lista.length})</h3>
+      ${lista.length === 0 ? `<div class="empty-state">Nadie compró ${esc(prod.nombre)}${precio > 0 ? " a " + formatCurrency(precio) : ""}.</div>` : lista.map(c => {
+        const cli = clients.find(x => x.id === c.id);
+        const tel = cli && cli.telefono ? cli.telefono : "";
+        return `
+        <div class="stock-row" style="align-items:flex-start;">
+          <div>
+            <div class="stock-nombre">${quienEnviados.has(c.id) ? "✅ " : ""}${esc(c.nombre)}</div>
+            <div class="muted">${tel ? esc(tel) : "⚠️ Sin teléfono cargado"}</div>
+            ${c.compras.map(x => `<div class="muted" style="font-size:12px;">${esc(x.fecha)} · ${x.cantidad} u a ${formatCurrency(x.precio)}${x.pendiente ? " · ⏳ pendiente de entrega" : ""}</div>`).join("")}
+          </div>
+          ${tel ? `<button class="btn-sm ${quienEnviados.has(c.id) ? "btn-outline" : "btn-success"}" onclick="enviarQuienCompro('${c.id}')">${quienEnviados.has(c.id) ? "Reenviar" : "💬 Avisar"}</button>` : ""}
+        </div>`;
+      }).join("")}
+    </div>
+    ${lista.length ? `
+    <div class="form-card">
+      <h3 class="section-title">Mensaje</h3>
+      <p class="muted" style="margin:0 0 8px;">Usá <strong>{nombre}</strong> donde quieras que aparezca el nombre de cada cliente. Cambialo como quieras antes de tocar 💬 Avisar.</p>
+      <textarea id="textareaQuienCompro" rows="6" onchange="actualizarMensajeQuien()" style="width:100%; font-family:inherit; font-size:14px; padding:10px; border-radius:10px; border:1px solid #e5e7eb;">${esc(mensaje)}</textarea>
+    </div>` : ""}` : ""}
+  `;
+}
+
 function abrirListaPrecios() {
   marcasListaPrecios = new Set();
   setVista("lista-precios");
@@ -7068,6 +7183,7 @@ function renderVistaStock() {
     </div>
     <button class="btn-outline btn-full" style="margin-bottom:12px;" onclick="abrirPedidoFabrica()">🏭 Hacer pedido a fábrica${filtroStock !== "Todas" ? " — " + filtroStock : ""}</button>
     <button class="btn-outline btn-full" style="margin-bottom:12px;" onclick="abrirCargarPrecios()">💲 Cargar lista de precios</button>
+    <button class="btn-outline btn-full" style="margin-bottom:12px;" onclick="abrirQuienCompro()">👥 ¿Quién compró este producto?</button>
 
     <div class="form-card">
       <h3 class="section-title">Actualizar stock</h3>
