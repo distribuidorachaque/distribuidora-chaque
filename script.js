@@ -6614,10 +6614,12 @@ function renderVistaResumen() {
 // ── Vista: LISTA DE PRECIOS ───────────────────────────────────────────────────
 const BLISTER_12 = ["Almendra", "Chocolate", "Proteína"];
 // Cuántas unidades trae la caja de cada producto (para mostrar "$ x unidad").
-// Las Vita de 12 y el Best Surtido (16, de cualquier marca). 0 = se vende por unidad.
+// Las Vita de 12, el Best Surtido (16, de cualquier marca) y las barritas Benevia (10). 0 = se vende por unidad.
 function unidadesPorCaja(nombre, categoria) {
   if (BLISTER_12.includes(nombre) && categoria === "Vita") return 12;
   if (normalizarNombreProducto(nombre) === "best surtido") return 16;
+  // Barritas Benevia (Coco, Caramel, Frutos Rojos): caja de 10. Solo dentro de la marca Benevia.
+  if (normalizarNombreProducto(categoria) === "benevia" && /coco|caramel|frutos rojos/.test(normalizarNombreProducto(nombre))) return 10;
   return 0;
 }
 
