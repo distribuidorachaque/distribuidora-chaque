@@ -3371,6 +3371,8 @@ function renderVistaClientes() {
       </div>
     </div>
 
+    ${bannerFaltaEntregar()}
+
     <div class="tipo-tabs" style="margin-bottom:4px;">
       ${(() => {
         const cantPotenciales = clients.filter(c => !c.eliminado && c.potencial).length;
@@ -6150,6 +6152,57 @@ function cambiarMesResumen() {
   renderVistaResumen();
 }
 
+// ── Productos que quedaron "⏳ Falta entregar" en pedidos ya entregados ──────
+function faltantesPorEntregar() {
+  const lista = [];
+  orders.forEach(o => {
+    if (o.eliminado || o.borrador) return;
+    o.items.filter(i => i.pendiente).forEach(i => lista.push({ order: o, item: i }));
+  });
+  return lista;
+}
+
+// Cartel de la pantalla principal: solo aparece mientras haya algo sin entregar
+// y desaparece solo cuando se toca ✅ Entregado.
+function bannerFaltaEntregar() {
+  const f = faltantesPorEntregar();
+  if (!f.length) return "";
+  const esc = t => String(t || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const detalle = f.slice(0, 3).map(x => `${esc(x.order.client.nombre)} (${x.item.cantidad}× ${esc(x.item.nombre)})`).join(" · ") + (f.length > 3 ? ` · y ${f.length - 3} más` : "");
+  return `
+    <div onclick="irAFaltaEntregar()" style="background:#fef3c7; border:1.5px solid #f59e0b; border-radius:12px; padding:10px 12px; margin-bottom:12px; cursor:pointer;">
+      <div style="font-weight:700; color:#92400e;">⏳ Te falta entregar ${f.length} producto${f.length === 1 ? "" : "s"}</div>
+      <div style="font-size:13px; color:#92400e; margin-top:2px;">${detalle}</div>
+      <div style="font-size:12px; color:#92400e; margin-top:4px;">Tocá para verlo y marcarlo como entregado ›</div>
+    </div>`;
+}
+
+function irAFaltaEntregar() {
+  setVista("resumen");
+  setTimeout(() => {
+    const el = document.getElementById("cardFaltaEntregar");
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, 120);
+}
+
+function cardFaltaEntregar() {
+  const conFaltantes = orders.filter(o => !o.eliminado && !o.borrador && o.items.some(i => i.pendiente));
+  if (!conFaltantes.length) return "";
+  return `
+      <div class="form-card" id="cardFaltaEntregar" style="border-left:4px solid #f59e0b;">
+        <h3 class="section-title">⏳ Falta entregar (${faltantesPorEntregar().length})</h3>
+        <p class="muted" style="margin:0 0 8px; font-size:13px;">Pedidos entregados a los que les faltó algo. Cuando lo lleves, tocá ✅ Entregado y se descuenta del stock.</p>
+        ${conFaltantes.map(o => o.items.filter(i => i.pendiente).map(i => `
+          <div class="stock-row">
+            <div style="cursor:pointer;" onclick="clienteActivoId='${o.client.id}'; setVista('historial', '${o.client.id}')">
+              <div class="stock-nombre">${o.client.nombre}</div>
+              <div class="muted">${i.cantidad}× ${i.nombre} · pedido del ${String(o.fecha).replace(/,.*/, "")}</div>
+            </div>
+            <button class="btn-sm btn-success" style="color:#fff;" onclick="entregarFaltante('${o.id}', '${i.id}')">✅ Entregado</button>
+          </div>`).join("")).join("")}
+      </div>`;
+}
+
 function renderVistaResumen() {
   const cont = document.getElementById("vista-contenido");
   if (!cont) return;
@@ -6200,6 +6253,8 @@ function renderVistaResumen() {
       <label class="muted" style="font-size:13px;">📅 Mes del resumen (ventas, ganancia, gastos, km):</label>
       <input type="month" id="inputMesResumen" value="${mesResumen}" onchange="cambiarMesResumen()" style="border:1.5px solid #d1d5db; border-radius:8px; padding:6px 8px; font-size:13px;" />
     </div>
+
+    ${cardFaltaEntregar()}
 
     <div class="form-card">
       <h3 class="section-title">Ventas del ${fechaMostrar}</h3>
@@ -6404,23 +6459,6 @@ function renderVistaResumen() {
       `).join("")}
     </div>` : ""}
 
-    ${(() => {
-      const conFaltantes = orders.filter(o => !o.eliminado && !o.borrador && o.items.some(i => i.pendiente));
-      if (!conFaltantes.length) return "";
-      return `
-      <div class="form-card" style="border-left:4px solid #f59e0b;">
-        <h3 class="section-title">⏳ Falta entregar (${conFaltantes.length})</h3>
-        <p class="muted" style="margin:0 0 8px; font-size:13px;">Pedidos entregados a los que les faltó algo. Cuando lo lleves, tocá ✅ Entregado y se descuenta del stock.</p>
-        ${conFaltantes.map(o => o.items.filter(i => i.pendiente).map(i => `
-          <div class="stock-row">
-            <div style="cursor:pointer;" onclick="clienteActivoId='${o.client.id}'; setVista('historial', '${o.client.id}')">
-              <div class="stock-nombre">${o.client.nombre}</div>
-              <div class="muted">${i.cantidad}× ${i.nombre} · pedido del ${String(o.fecha).replace(/,.*/, "")}</div>
-            </div>
-            <button class="btn-sm btn-success" style="color:#fff;" onclick="entregarFaltante('${o.id}', '${i.id}')">✅ Entregado</button>
-          </div>`).join("")).join("")}
-      </div>`;
-    })()}
 
     ${renderCardMonotributo(mesResumenSel, anioResumenSel, mesResumenCapital)}
 
