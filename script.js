@@ -7127,17 +7127,124 @@ function registrarInversion() {
   if (!monto || monto <= 0) return alert("Ingresá un monto válido");
   if (!fecha) return alert("Elegí una fecha");
 
-  inversiones.push({
+  const archivo = document.getElementById("inversionRemito")?.files?.[0] || null;
+  if (archivo && !remitoValido(archivo)) return;
+
+  const nueva = {
     id: generarId(),
     marca: filtroStock,
     monto,
     fecha,
     nota,
     actualizadoEn: Date.now()
-  });
+  };
+  inversiones.push(nueva);
 
   guardarStorage();
   renderVistaStock();
+  if (archivo) adjuntarRemito(nueva.id, archivo);
+}
+
+// ── Remitos de compra (PDF o foto) guardados en Google Drive ────────────────
+// El archivo viaja al Apps Script (que lo guarda en una carpeta de Drive) y en
+// la inversión queda solo el nombre y el tipo (`remito`), que sí se sincroniza.
+const REMITO_MAX_BYTES = 6 * 1024 * 1024;
+
+function remitoValido(archivo) {
+  const ok = archivo.type === "application/pdf" || (archivo.type || "").startsWith("image/");
+  if (!ok) { alert("El remito tiene que ser un PDF o una foto."); return false; }
+  if (archivo.size > REMITO_MAX_BYTES) { alert("El archivo es muy pesado (máximo 6 MB). Probá con una foto más chica."); return false; }
+  return true;
+}
+
+function archivoABase64(blob) {
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(String(fr.result).split(",")[1] || "");
+    fr.onerror = () => rej(fr.error);
+    fr.readAsDataURL(blob);
+  });
+}
+
+// Las fotos se achican (1600 px, JPG) para que pesen poco; los PDF van como están.
+async function prepararRemito(archivo) {
+  if (archivo.type === "application/pdf") return { blob: archivo, mime: "application/pdf", ext: "pdf" };
+  try {
+    const url = URL.createObjectURL(archivo);
+    const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = url; });
+    const f = Math.min(1, 1600 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * f); c.height = Math.round(img.height * f);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    const blob = await new Promise(res => c.toBlob(res, "image/jpeg", 0.8));
+    if (blob) return { blob, mime: "image/jpeg", ext: "jpg" };
+  } catch {}
+  return { blob: archivo, mime: archivo.type, ext: "jpg" };
+}
+
+function avisoRemito(texto) {
+  const el = document.getElementById("remitoAviso");
+  if (el) el.textContent = texto;
+}
+
+async function adjuntarRemito(invId, archivo) {
+  const inv = inversiones.find(i => i.id === invId);
+  if (!inv) return;
+  if (!leerClaveGoogle()) return alert("Falta cargar la clave de Google en este dispositivo (💾 Backup → Clave de Google).");
+  avisoRemito("⏳ Subiendo remito a Google Drive...");
+  try {
+    const { blob, mime, ext } = await prepararRemito(archivo);
+    const nombre = ((archivo.name || "remito").replace(/\.[^.]*$/, "").replace(/[^\wáéíóúñÁÉÍÓÚÑ .-]/g, "").slice(0, 60) || "remito") + "." + ext;
+    const base64 = await archivoABase64(blob);
+    const body = JSON.stringify({ accion: "subirRemito", id: inv.id, nombre, mime, base64 });
+    // Se sube y después se pregunta a Google si quedó (la respuesta del envío no siempre se puede leer).
+    try { await fetchConTimeout(API_URL, { method: "POST", mode: "no-cors", body }, 120000); } catch (e) { if (String(e).includes("clave")) throw e; }
+    let existe = false;
+    for (let n = 0; n < 3 && !existe; n++) {
+      if (n > 0) await new Promise(r => setTimeout(r, 2000));
+      const r = await fetchConTimeout(API_URL + "?accion=remito&id=" + encodeURIComponent(inv.id) + "&solo=existe", null, 60000);
+      const d = await r.json();
+      existe = !!(d && d.existe);
+    }
+    if (!existe) throw new Error("no quedó guardado");
+    inv.remito = { nombre, mime };
+    inv.actualizadoEn = Date.now();
+    guardarStorage();
+    renderVistaStock();
+    alert("✅ Remito guardado en Google Drive.");
+  } catch (e) {
+    avisoRemito("");
+    alert("No se pudo guardar el remito. Revisá que Google esté actualizado (Apps Script) y la conexión, y volvé a intentar con 📎 en la inversión.");
+  }
+}
+
+function elegirRemitoDeInversion(id) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "application/pdf,image/*";
+  input.onchange = () => { const a = input.files && input.files[0]; if (a && remitoValido(a)) adjuntarRemito(id, a); };
+  input.click();
+}
+
+async function verRemitoInversion(id) {
+  const inv = inversiones.find(i => i.id === id);
+  if (!inv || !inv.remito) return;
+  const ventana = window.open("", "_blank");
+  try {
+    const r = await fetchConTimeout(API_URL + "?accion=remito&id=" + encodeURIComponent(id), null, 60000);
+    const d = await r.json();
+    if (!d || !d.base64) throw new Error("sin archivo");
+    const bin = atob(d.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+    const url = URL.createObjectURL(new Blob([bytes], { type: d.mime || inv.remito.mime }));
+    if (ventana) ventana.location.href = url;
+    else { const a = document.createElement("a"); a.href = url; a.download = inv.remito.nombre || "remito"; a.click(); }
+  } catch (e) {
+    if (ventana) ventana.close();
+    alert("No se pudo abrir el remito. Revisá la conexión y que el Apps Script esté actualizado.");
+  }
 }
 
 function eliminarInversion(id) {
@@ -7384,7 +7491,12 @@ function renderVistaStock() {
           <label>Nota (opcional)</label>
           <input id="inversionNota" placeholder="Ej: Reposición mensual" />
         </div>
+        <div class="form-group">
+          <label>📎 Remito de la compra (PDF o foto, opcional)</label>
+          <input id="inversionRemito" type="file" accept="application/pdf,image/*" />
+        </div>
         <button class="btn-primary btn-full" onclick="registrarInversion()">+ Registrar inversión</button>
+        <div id="remitoAviso" class="muted" style="margin-top:6px;"></div>
 
         <div class="stock-row" style="border-top:2px solid #e5e7eb; margin-top:14px; padding-top:10px;">
           <strong>Total invertido en ${filtroStock}</strong>
@@ -7397,7 +7509,12 @@ function renderVistaStock() {
               <div class="stock-nombre">${formatCurrency(i.monto)}</div>
               <div class="muted">${i.fecha}${i.nota ? " · " + i.nota : ""}</div>
             </div>
-            <button class="btn-sm btn-outline" onclick="eliminarInversion('${i.id}')">🗑️</button>
+            <div style="display:flex; gap:6px;">
+              ${i.remito
+                ? `<button class="btn-sm btn-outline" onclick="verRemitoInversion('${i.id}')">📄 Remito</button>`
+                : `<button class="btn-sm btn-outline" onclick="elegirRemitoDeInversion('${i.id}')">📎</button>`}
+              <button class="btn-sm btn-outline" onclick="eliminarInversion('${i.id}')">🗑️</button>
+            </div>
           </div>
         `).join("") : `<div class="muted" style="margin-top:8px;">Todavía no registraste ninguna inversión en ${filtroStock}.</div>`}
       </div>`;
