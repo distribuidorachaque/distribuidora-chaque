@@ -2,7 +2,7 @@
 // PEDIDOS ALUNEXA / FUNGIMANIA
 // ═══════════════════════════════════════════════════════════════
 
-const API_URL = "https://script.google.com/macros/s/AKfycbyfH5zvUfGZmX_45u2JckvHvpR4bD2-CeMpi-27Bm94RMtNNiBUWPi2162xdiLUN8fx6w/exec";
+const API_URL = "https://script.google.com/macros/s/AKfycbwJDQmle7YxUlCHarqut-FLJ2cjNQeqQlk0ynifey7ChkPxp7GFKSq_PlXrsIbGyDcL6Q/exec";
 
 // Devuelve la fecha de HOY en formato YYYY-MM-DD usando el horario LOCAL del
 // dispositivo (no UTC). new Date().toISOString() siempre da la fecha en UTC,
